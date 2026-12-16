@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 1,
+  "id": "locator-triangulator",
+  "version": "${version}",
+  "name": "Locator Triangulator",
+  "description": "Meteor Client addon that triangulates player positions from the locator bar and shows them with tracers and nametags.",
+  "authors": [
+    "uniq"
+  ],
+  "contact": {},
+  "license": "GPL-3.0-only",
+  "environment": "client",
+  "entrypoints": {
+    "meteor": [
+      "dev.uniq.locator.LocatorTriangulatorAddon"
+    ]
+  },
+  "custom": {
+    "meteor-client:color": "80, 200, 255",
+    "modmenu": {
+      "parent": {
+        "id": "meteor-client"
+      }
+    }
+  },
+  "depends": {
+    "java": ">=${jdk_version}",
+    "minecraft": "${minecraft_version}",
+    "meteor-client": "*"
+  }
+}
