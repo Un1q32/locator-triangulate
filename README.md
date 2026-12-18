@@ -29,9 +29,10 @@ Enable **Locator Triangulator** from Meteor's Render category, or run:
   (default `64`) is used. A remembered height fades toward the fallback over time.
 - **Learned names** are kept for the session after a player leaves render distance, replacing
   the color-based placeholder (for example `Red`, `Aqua`, or `Dark Aqua #12C0D4`).
-- **Outside render distance** a target gets a name/placeholder nametag and a second nametag
-  above it with the distance in meters. Inside render distance the normal nametag is used
-  (configurable with `only-outside-render-distance`), and the distance tag is hidden.
+- **Outside render distance** a target gets a tracer, a name/placeholder nametag, and a second
+  nametag above it with the distance in meters. Inside render distance the tracer and distance
+  tag are hidden and the normal nametag is used (our own duplicate nametag is skipped with
+  `only-outside-render-distance`).
 - **Last known positions** from entities, block waypoints, and chunks are soft priors, not
   hard truth: their weight decays with `history-half-life` and their possible drift grows with
   `drift-speed`.

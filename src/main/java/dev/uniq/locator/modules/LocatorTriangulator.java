@@ -424,6 +424,12 @@ public class LocatorTriangulator extends Module {
                 continue;
             }
 
+            Player entity = mc.level.getPlayerByUUID(target.uuid);
+            if (entity != null && EntityUtils.isInRenderDistance(entity)) {
+                // The player itself is visible with its normal nametag; no remote-location tracer needed.
+                continue;
+            }
+
             Vec3 targetPos = tracerTarget(target, event.tickDelta, now, guessY, halfLife);
 
             Color color = new Color(
@@ -560,6 +566,11 @@ public class LocatorTriangulator extends Module {
 
         for (TargetState target : targets.values()) {
             if (!target.hasEstimate()) {
+                continue;
+            }
+
+            Player entity = mc.level.getPlayerByUUID(target.uuid);
+            if (entity != null && EntityUtils.isInRenderDistance(entity)) {
                 continue;
             }
 
