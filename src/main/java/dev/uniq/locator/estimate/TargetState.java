@@ -19,6 +19,10 @@ public final class TargetState {
     private static final double BLOCK_POSITION_TOLERANCE = 1.5;
     private static final double CHUNK_CENTER_TOLERANCE = 16.0;
 
+    /** Server re-sends an azimuth update only when the bearing changes by more than 0.5 degrees. */
+    private static final double NO_UPDATE_ANGLE_RAD = 0.008726646;
+    private static final double NO_UPDATE_TAN = Math.tan(NO_UPDATE_ANGLE_RAD);
+
     public final UUID uuid;
 
     private int colorRgb = 0xFFFFFF;
@@ -32,6 +36,14 @@ public final class TargetState {
     private final List<Bearing> bearings = new ArrayList<>();
     private DirectSighting direct;
     private ChunkSighting chunk;
+
+    // Strongest "quiet" observation since the last azimuth packet: an observer position at
+    // which the server was confirmed not to have sent a new bearing. quietRaw is the range
+    // lower bound before allowing for target movement.
+    private boolean hasQuietObservation;
+    private double quietPar;
+    private double quietPerp;
+    private double quietRaw;
 
     private boolean hasLastY;
     private double lastY;
@@ -134,7 +146,60 @@ public final class TargetState {
         }
         kind = WaypointKind.AZIMUTH;
         lastWaypointTime = Math.max(lastWaypointTime, timeSec);
+        hasQuietObservation = false;
         addBearing(new Bearing(ox, oz, angleRad, timeSec));
+    }
+
+    /**
+     * Records an observer position where the server was confirmed not to have sent a new
+     * azimuth bearing since the latest packet. Only the strongest such observation is kept.
+     */
+    public void addQuietObservation(double ox, double oz, double timeSec) {
+        if (kind != WaypointKind.AZIMUTH) {
+            return;
+        }
+        Bearing base = newestBearing();
+        if (base == null || timeSec <= base.timeSec()) {
+            return;
+        }
+        double qx = ox - base.ox();
+        double qz = oz - base.oz();
+        double dirX = base.dirX();
+        double dirZ = base.dirZ();
+        double par = qx * dirX + qz * dirZ;
+        double perp = Math.abs(-qx * dirZ + qz * dirX);
+        double raw = par + perp / NO_UPDATE_TAN;
+        if (!hasQuietObservation || raw > quietRaw) {
+            hasQuietObservation = true;
+            quietPar = par;
+            quietPerp = perp;
+            quietRaw = raw;
+        }
+    }
+
+    /**
+     * Lower bound on the target's distance along the newest bearing ray implied by the
+     * server staying silent while the observer moved. If the observer moved perpendicular
+     * by B, the server would have sent an update for any range below roughly B/tan(0.5°).
+     * A conservative allowance is made for the target moving since the last packet.
+     */
+    private double computeNoUpdateMinRange(double nowSec, EstimateParams params) {
+        if (kind != WaypointKind.AZIMUTH || !hasQuietObservation) {
+            return 0.0;
+        }
+        Bearing base = newestBearing();
+        if (base == null) {
+            return 0.0;
+        }
+        double age = Math.max(0.0, nowSec - base.timeSec());
+        double targetTravel = params.driftSpeed() * age;
+        double minRange;
+        if (quietPerp <= targetTravel) {
+            minRange = quietPar - targetTravel;
+        } else {
+            minRange = quietPar - targetTravel + (quietPerp - targetTravel) / NO_UPDATE_TAN;
+        }
+        return Math.max(0.0, minRange);
     }
 
     private void addBearing(Bearing bearing) {
@@ -162,6 +227,7 @@ public final class TargetState {
         kind = WaypointKind.CHUNK;
         lastWaypointTime = Math.max(lastWaypointTime, timeSec);
         bearings.clear();
+        hasQuietObservation = false;
         if (direct != null && !nextChunk.contains(direct.x(), direct.z())) {
             // The target was last seen in a different chunk before fresh chunk data arrived.
             direct = null;
@@ -179,6 +245,7 @@ public final class TargetState {
         kind = WaypointKind.POSITION;
         lastWaypointTime = Math.max(lastWaypointTime, timeSec);
         bearings.clear();
+        hasQuietObservation = false;
         chunk = null;
         direct = new DirectSighting(nx, blockY, nz, timeSec, true);
         rememberY(blockY, timeSec);
@@ -191,6 +258,7 @@ public final class TargetState {
     public void onEntitySeen(double x, double y, double z, double timeSec) {
         lastWaypointTime = Math.max(lastWaypointTime, timeSec);
         bearings.clear();
+        hasQuietObservation = false;
         // Keep a fresh chunk waypoint when one arrived just before the entity unloaded or
         // loaded (packets and entity add/remove can race by a tick). Otherwise the exact
         // sighting supersedes everything.
@@ -222,6 +290,7 @@ public final class TargetState {
      */
     private void discardLocationData() {
         bearings.clear();
+        hasQuietObservation = false;
         direct = null;
         chunk = null;
         kind = null;
@@ -311,6 +380,7 @@ public final class TargetState {
 
     public void reset() {
         bearings.clear();
+        hasQuietObservation = false;
         direct = null;
         chunk = null;
         kind = null;
@@ -336,13 +406,19 @@ public final class TargetState {
         if (bearings.size() > MAX_BEARINGS) {
             bearings.subList(0, bearings.size() - MAX_BEARINGS).clear();
         }
-        if (direct != null && nowSec - direct.timeSec() > maxAge) {
+        if (bearings.isEmpty()) {
+            hasQuietObservation = false;
+        }
+        // Active POSITION and CHUNK waypoint connections are kept current by the server
+        // (it sends an update whenever the target changes block/chunk), so they do not age
+        // out while they are still the live observation for this target.
+        if (direct != null && kind != WaypointKind.POSITION && nowSec - direct.timeSec() > maxAge) {
             direct = null;
         }
-        if (chunk != null && nowSec - chunk.timeSec() > maxAge) {
+        if (chunk != null && kind != WaypointKind.CHUNK && nowSec - chunk.timeSec() > maxAge) {
             chunk = null;
         }
-        if (hasLastY && nowSec - lastYTime > maxAge) {
+        if (hasLastY && kind != WaypointKind.POSITION && nowSec - lastYTime > maxAge) {
             hasLastY = false;
         }
     }
@@ -351,20 +427,33 @@ public final class TargetState {
         prune(nowSec, halfLifeSeconds, params.bearingTtlSeconds());
         lastSolveNanos = nowNanos;
 
+        // A live POSITION waypoint carries the target's current block position, and a live
+        // CHUNK waypoint carries its current chunk; the server notifies us when either
+        // changes. Refresh their evidence time so the solver treats the current waypoint as
+        // current position instead of slowly discarding it as stale memory.
+        DirectSighting requestDirect = direct;
+        if (kind == WaypointKind.POSITION && direct != null) {
+            requestDirect = new DirectSighting(direct.x(), direct.y(), direct.z(), nowSec, direct.blockLevel());
+        }
+        ChunkSighting requestChunk = chunk;
+        if (kind == WaypointKind.CHUNK && chunk != null) {
+            requestChunk = new ChunkSighting(chunk.chunkX(), chunk.chunkZ(), nowSec);
+        }
+
         SolveRequest request = new SolveRequest(
                 List.copyOf(bearings),
-                direct,
-                chunk,
+                requestDirect,
+                requestChunk,
                 hasEstimate,
                 estimate.x(),
                 estimate.z(),
                 nowSec
         );
         Estimate solved = TriangulationSolver.solve(request, params);
+        Bearing newest = newestBearing();
         if (solved.valid() && solved.usedFallback() && hasReliable) {
             // We already know roughly how far away the target is from earlier real data, so
             // do not throw that away and jump back to the initial 1000 m guess.
-            Bearing newest = newestBearing();
             if (newest != null) {
                 double dirX = newest.dirX();
                 double dirZ = newest.dirZ();
@@ -382,6 +471,24 @@ public final class TargetState {
             // evidence expired between updates.
             solved = new Estimate(true, estimate.x(), estimate.z(), true, 0.0, estimate.covXX(), estimate.covXZ(), estimate.covZZ());
         }
+
+        // Absence of angle updates while we moved is also evidence: it rules out target
+        // positions closer than the implied minimum range along the newest bearing ray.
+        double minRange = computeNoUpdateMinRange(nowSec, params);
+        if (solved.valid() && newest != null && minRange > 0.0) {
+            double dirX = newest.dirX();
+            double dirZ = newest.dirZ();
+            double along = (solved.x() - newest.ox()) * dirX + (solved.z() - newest.oz()) * dirZ;
+            double required = solved.usedFallback() ? Math.max(minRange, params.fallbackDistance()) : minRange;
+            if (along < required) {
+                double pushed = Math.min(required, EstimateParams.WORLD_LIMIT);
+                double x = clampWorld(newest.ox() + dirX * pushed);
+                double z = clampWorld(newest.oz() + dirZ * pushed);
+                solved = new Estimate(true, x, z, solved.usedFallback(), solved.baseline(),
+                        Double.NaN, Double.NaN, Double.NaN);
+            }
+        }
+
         estimate = solved;
         hasEstimate = solved.valid();
         if (solved.valid() && !solved.usedFallback()) {
@@ -390,6 +497,10 @@ public final class TargetState {
             reliableZ = solved.z();
         }
         estY = computeY(nowSec, fallbackY, halfLifeSeconds);
+    }
+
+    private static double clampWorld(double value) {
+        return Math.max(-EstimateParams.WORLD_LIMIT, Math.min(EstimateParams.WORLD_LIMIT, value));
     }
 
     private Bearing newestBearing() {
@@ -408,6 +519,10 @@ public final class TargetState {
         }
         if (!hasLastY) {
             return fallbackY;
+        }
+        if (kind == WaypointKind.POSITION) {
+            // Current block waypoint / live entity: the height is still the exact known one.
+            return lastY;
         }
         double age = Math.max(0.0, nowSec - lastYTime);
         double weight = Math.pow(0.5, age / Math.max(0.1, halfLifeSeconds));

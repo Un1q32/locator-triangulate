@@ -35,7 +35,9 @@ import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Vector3d;
 
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Queue;
 import java.util.UUID;
@@ -176,9 +178,12 @@ public class LocatorTriangulator extends Module {
 
     // ---------------------------------------------------------------------
 
+    private static final double OBSERVER_HISTORY_SECONDS = 5.0;
+
     private final Map<UUID, TargetState> targets = new LinkedHashMap<>();
     private final Map<UUID, String> knownNames = new LinkedHashMap<>();
     private final Queue<RawWaypoint> incomingPackets = new ConcurrentLinkedQueue<>();
+    private final List<ObserverSample> observerHistory = new ArrayList<>();
     private final Vector3d nametagPos = new Vector3d();
 
     private boolean needsBootstrap = true;
@@ -217,6 +222,7 @@ public class LocatorTriangulator extends Module {
         targets.clear();
         knownNames.clear();
         incomingPackets.clear();
+        observerHistory.clear();
         needsBootstrap = bootstrap;
         lastDimension = null;
     }
@@ -252,25 +258,101 @@ public class LocatorTriangulator extends Module {
         } else if (!lastDimension.equals(dimension)) {
             targets.clear();
             incomingPackets.clear();
+            observerHistory.clear();
             lastDimension = dimension;
             needsBootstrap = true;
         }
 
         double now = nowSec();
-        processIncoming();
+        recordObserverPosition(now);
+        processIncoming(now);
 
         if (needsBootstrap) {
             needsBootstrap = false;
             if (targets.isEmpty()) {
                 bootstrapFromWaypointManager();
-                processIncoming();
+                processIncoming(now);
             }
         }
 
+        collectQuietObservations(now);
         updateTargets(now);
     }
 
-    private void processIncoming() {
+    private void recordObserverPosition(double now) {
+        if (mc.player == null) {
+            return;
+        }
+        double x = mc.player.getX();
+        double z = mc.player.getZ();
+        if (!observerHistory.isEmpty()) {
+            ObserverSample last = observerHistory.get(observerHistory.size() - 1);
+            // Do not interpolate across a teleport/discontinuity in our own position.
+            if (Math.hypot(x - last.x, z - last.z) > 8.0) {
+                observerHistory.clear();
+            }
+        }
+        observerHistory.add(new ObserverSample(now, x, z));
+        double cutoff = now - OBSERVER_HISTORY_SECONDS;
+        while (!observerHistory.isEmpty() && observerHistory.get(0).timeSec < cutoff) {
+            observerHistory.remove(0);
+        }
+    }
+
+    private ObserverPos observerPositionAt(double timeSec) {
+        if (observerHistory.isEmpty()) {
+            return null;
+        }
+        ObserverSample first = observerHistory.get(0);
+        if (timeSec < first.timeSec) {
+            return null;
+        }
+        ObserverSample last = observerHistory.get(observerHistory.size() - 1);
+        if (timeSec >= last.timeSec) {
+            return new ObserverPos(last.x, last.z);
+        }
+        for (int i = observerHistory.size() - 2; i >= 0; i--) {
+            ObserverSample a = observerHistory.get(i);
+            ObserverSample b = observerHistory.get(i + 1);
+            if (timeSec >= a.timeSec && timeSec <= b.timeSec) {
+                double span = b.timeSec - a.timeSec;
+                double f = span > 1.0e-9 ? (timeSec - a.timeSec) / span : 1.0;
+                return new ObserverPos(a.x + (b.x - a.x) * f, a.z + (b.z - a.z) * f);
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Feeds confirmed "no update arrived" observer positions to azimuth targets. A position
+     * only counts once enough time has passed for the server to have processed our movement
+     * and for any resulting waypoint packet to have arrived (using ping plus a tick margin).
+     */
+    private void collectQuietObservations(double now) {
+        if (mc.player == null) {
+            return;
+        }
+        double pingSec = EntityUtils.getPing(mc.player) / 1000.0;
+        double confirmDelay = Math.max(0.3, Math.min(2.0, pingSec * 1.5 + 0.25));
+        double quietTime = now - confirmDelay;
+        ObserverPos pos = observerPositionAt(quietTime);
+        if (pos == null) {
+            return;
+        }
+        for (TargetState target : targets.values()) {
+            if (target.kind() != WaypointKind.AZIMUTH) {
+                continue;
+            }
+            // Only positions after the latest azimuth packet's processing time are valid
+            // silence for that packet's angle.
+            if (quietTime <= target.lastWaypointTime() + 1.0e-6) {
+                continue;
+            }
+            target.addQuietObservation(pos.x, pos.z, quietTime);
+        }
+    }
+
+    private void processIncoming(double now) {
         if (mc.player == null) {
             incomingPackets.clear();
             return;
@@ -307,7 +389,7 @@ public class LocatorTriangulator extends Module {
 
             switch (kind) {
                 case AZIMUTH -> target.onAzimuth(
-                        mc.player.getX(), mc.player.getZ(), raw.angle(), raw.timeSec(), "TRACK".equals(raw.operation()), params);
+                        mc.player.getX(), mc.player.getZ(), raw.angle(), now, "TRACK".equals(raw.operation()), params);
                 case CHUNK -> target.onChunk(raw.chunkX(), raw.chunkZ(), raw.timeSec(), params);
                 case POSITION -> target.onBlockPosition(raw.x(), raw.y(), raw.z(), raw.timeSec(), params);
             }
@@ -675,5 +757,11 @@ public class LocatorTriangulator extends Module {
     @Override
     public String getInfoString() {
         return Integer.toString(targets.size());
+    }
+
+    private record ObserverSample(double timeSec, double x, double z) {
+    }
+
+    private record ObserverPos(double x, double z) {
     }
 }
