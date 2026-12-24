@@ -1,7 +1,7 @@
 # Locator Triangulator
 
-A Meteor Client addon for Minecraft 26.3 that locates players from the locator bar and draws
-tracers and nametags for them.
+A Meteor Client addon for Minecraft 26.3 and 26.4.1 (same jar) that locates players from the
+locator bar and draws tracers and nametags for them.
 
 ## Usage
 
