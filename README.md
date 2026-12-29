@@ -36,8 +36,9 @@ Enable **Locator Triangulator** from Meteor's Render category, or run:
   that chunk; **entity/block waypoints** (in render distance) provide an exact position.
 - **Height** is taken from exact sightings. If no height has ever been seen, `fallback-y`
   (default `64`) is used. A remembered height fades toward the fallback over time.
-- **Learned names** are kept for the session after a player leaves render distance, replacing
-  the color-based placeholder (for example `Red`, `Aqua`, or `Dark Aqua #12C0D4`).
+- **Learned names** are resolved from the waypoint UUID through the client player list (or a
+  seen entity) and kept for the session after a player leaves render distance, replacing the
+  color-based placeholder (for example `Red`, `Aqua`, or `Dark Aqua #12C0D4`).
 - **Outside render distance** a target gets a tracer, a name/placeholder nametag, and a second
   nametag above it with the distance in meters. Inside render distance the tracer and distance
   tag are hidden and the normal nametag is used (our own duplicate nametag is skipped with

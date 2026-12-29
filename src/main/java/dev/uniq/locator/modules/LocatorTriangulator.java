@@ -28,6 +28,7 @@ import meteordevelopment.meteorclient.utils.render.color.Color;
 import meteordevelopment.meteorclient.utils.render.color.SettingColor;
 import meteordevelopment.orbit.EventHandler;
 import net.minecraft.client.multiplayer.ClientPacketListener;
+import net.minecraft.client.multiplayer.PlayerInfo;
 import net.minecraft.network.protocol.game.ClientboundTrackedWaypointPacket;
 import net.minecraft.util.ARGB;
 import net.minecraft.util.Mth;
@@ -443,8 +444,15 @@ public class LocatorTriangulator extends Module {
             Player entity = mc.level.getPlayerByUUID(target.uuid);
             if (entity != null && entity != mc.player) {
                 target.onEntitySeen(entity.getX(), entity.getY(), entity.getZ(), now);
+            } else {
+                if (target.isLive()) {
+                    target.clearLive();
+                }
+                target.solve(now, params, guessY, halfLife, nowNanos);
+            }
 
-                String name = null;
+            String name = resolvePlayerListName(target.uuid);
+            if ((name == null || name.isBlank()) && entity != null && entity != mc.player) {
                 try {
                     name = entity.getGameProfile().name();
                 } catch (RuntimeException ignored) {
@@ -453,16 +461,28 @@ public class LocatorTriangulator extends Module {
                 if (name == null || name.isBlank()) {
                     name = entity.getName().getString();
                 }
-                if (target.learnName(name)) {
-                    knownNames.put(target.uuid, name);
-                }
-            } else {
-                if (target.isLive()) {
-                    target.clearLive();
-                }
-                target.solve(now, params, guessY, halfLife, nowNanos);
+            }
+            if (name != null && target.learnName(name)) {
+                knownNames.put(target.uuid, name);
             }
         }
+    }
+
+    /**
+     * Resolves a waypoint's UUID through the client player list. The locator-bar packet
+     * only contains the UUID; the name arrives in the player-info packet and stays known
+     * for players far outside render distance.
+     */
+    private String resolvePlayerListName(UUID uuid) {
+        ClientPacketListener connection = mc.getConnection();
+        if (connection == null) {
+            return null;
+        }
+        PlayerInfo info = connection.getPlayerInfo(uuid);
+        if (info == null || info.getProfile() == null) {
+            return null;
+        }
+        return info.getProfile().name();
     }
 
     private EstimateParams params() {
